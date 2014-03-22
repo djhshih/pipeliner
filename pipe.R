@@ -14,8 +14,8 @@ setClass("stage",
 
 setClass("pipeline",
 	slots = c(
-		input = "list",
-		stages = "list"
+		stages = "list",
+		output = "list"
 	)
 );
 
@@ -23,15 +23,30 @@ stage <- function(f, input=list(), output=list()) {
 	new("stage", f=f, call=deparse(substitute(f)), input=input, output=output)
 }
 
-setGeneric("run", function(obj) standardGeneric("run"));
+pipeline <- function(stages=list()) {
+	new("pipeline", stages=stages)
+}
+
+setGeneric("run", function(obj, x) standardGeneric("run"));
 
 # execute stage with pre-supplied input
 setMethod("run",
 	"stage",
 	valueClass = "stage",
 	function(obj) {
+		# extract parameters stored specifically for this function
+		if (obj@call %in% names(obj@input)) {
+			extracted <- obj@input[[obj@call]];
+			if (is.list(extracted)) {
+				# add extracted parameters, replacing any existing values
+				obj@input <- c(extracted, obj@input[setdiff(names(obj@input), names(extracted))]);o
+			}
+		}
+
 		# subset for parameters used by function
 		obj@input <- obj@input[intersect(names(obj@input), names(formals(obj@f)))];
+
+		# call function and stamp time
 		obj@output <- do.call(obj@f, obj@input);
 		obj@time <- Sys.time();
 		obj
@@ -40,12 +55,10 @@ setMethod("run",
 
 # return the executed pipeline
 setMethod("run",
-	"pipeline",
+	signature("pipeline", "list"),
 	valueClass = "pipeline",
-	function(obj) {
+	function(obj, x) {
 		if (length(obj@stages) > 0) {
-			# initialize data with input to pipeline
-			x <- obj@input;
 			for (i in 1:length(obj@stages)) {
 
 				# use the currently available data in x
@@ -57,66 +70,80 @@ setMethod("run",
 				vars.old <- setdiff(names(x), names(y));
 				x <- c(x[vars.old], y);
 			}
+			obj@output <- x;
 		}
 		obj
 	}
 );
 
 # append a stage to a pipeline
+# new pipeline has no output
 setMethod("+",
 	signature("pipeline", "stage"),
 	valueClass = "pipeline",
 	function(e1, e2) {
-		new("pipeline", input=e1@input, stages=c(e1@stages, e2))
+		new("pipeline", stages=c(e1@stages, e2))
 	}
 );
 
-
 # join two pipelines
-# when joining inputs, data from the second pipeline will replace any existing data in the first pipeline
+# new pipeline has no output
 setMethod("+",
 	signature("pipeline", e2="pipeline"),
 	valueClass = "pipeline",
 	function(e1, e2) {
-		new("pipeline",
-			input=c(e1@input[setdiff(names(e1@input), names(e2@input))], e2@input),
-			stages=c(e1@stages, e2@stages)
-		)
+		new("pipeline", stages=c(e1@stages, e2@stages))
 	}
 );
 
-setMethod("print",
+setMethod("show",
 	"pipeline",
-	function(x, ...) {
-		if (length(x@stages) > 0) {
-			print(x@stages[[length(x@stages)]]@output);		
+	function(object) {
+		if (length(object@stages) > 0) {
+			cat("pipeline:\n");
+			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=" -> "), "\n");
+			cat("output:\n");
+			print(object@output);		
 		} else {
-			cat(sprintf("%s is empty\n", deparse(substitute(x))));
+			cat(sprintf("%s is empty\n", deparse(substitute(object))));
 		}
 	}
 );
 
-add <- function(x, y) {
+increment <- function(x, y) {
 	list(x = x + y)
 }
 
-minus <- function(x, y) {
+decrement <- function(x, y) {
 	list(x = x - y)
+}
+
+multiply <- function(x, y) {
+	list(x = x * y)
+}
+
+divide <- function(x, y) {
+	list(x = x / y)
+}
+
+exponenitate <- function(x, y) {
+	list(x = x * y)
 }
 
 zero <- function(x) {
 	list(x=0)
 }
 
-o <- new("pipeline", input=list(x=10, y=2));
-p <- o + stage(add);
-q <- o + stage(minus);
-r <- p + stage(add) + stage(zero);
-s <- r + stage(minus);
+input <- list(x=10, y=2, decrement=list(y=10));
+o <- new("pipeline");
+p <- o + stage(increment);
+q <- o + stage(decrement);
+r <- p + stage(multiply) + stage(zero);
+s <- p + stage(divide);
 
-o <- run(o)
-p <- run(p)
-q <- run(q)
-r <- run(r)
-s <- run(s)
+o <- run(o, input)
+p <- run(p, input)
+q <- run(q, input)
+r <- run(r, input)
+s <- run(s, input)
 

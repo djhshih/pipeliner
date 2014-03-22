@@ -44,11 +44,11 @@ setMethod("run",
 			}
 		}
 
+		# subset for parameters used by function
+		obj@input <- obj@input[intersect(names(obj@input), names(formals(obj@f)))];
+
 		# call function and stamp time
-		# only forward subset of parameters used by function
-		obj@output <- do.call(obj@f,
-			obj@input[intersect(names(obj@input), names(formals(obj@f)))]
-		);
+		obj@output <- do.call(obj@f, obj@input);
 		obj@time <- Sys.time();
 		obj
 	}

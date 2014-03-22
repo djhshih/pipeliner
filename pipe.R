@@ -1,5 +1,75 @@
 library(igraph);
 
+.addParams <- function(x, y, replace=TRUE) {
+	stopifnot(is.list(x) && is.list(y));
+	if (length(x) == 0) {
+		y
+	} else {
+		if (replace) {
+			# if any params already exist in x, replace them with params from y
+			c(x[setdiff(names(x), names(y))], y)
+		} else {
+			# always use the old param values if a conflict exists
+			c(x, y[setdiff(names(y), names(x))])
+		}
+	}
+}
+
+# compute all permutations of given set of levels
+# x[[i]][[j]] = jth level of ith variable
+permutations <- function(x, simplify=TRUE) {
+
+	# number of nested for-loops
+	n <- length(x);
+	
+	# counters for traversing the level of each variable
+	# starting at 1
+	counters <- rep(1, times=n);
+
+	# maximum levels of each variable
+	maxes <- unlist(lapply(x, function(xx) length(xx)));
+
+	# permutations
+	perm <- list();
+	# index for permutations
+	perm.i <- 1;
+
+	# propagate increment to outer loop, if upper bounds are exceeded
+	while (1) {
+
+		# emit current combination
+		perm[[perm.i]] <- mapply( function(j, i) x[[i]][[j]], counters, 1:n, SIMPLIFY=simplify );
+		perm.i <- perm.i + 1;
+
+		# start by incrementing the inner-most for-loop counter
+		j <- n;
+		counters[j] <- counters[j] + 1;
+
+		# propagate the increment to outer loops
+		while (counters[j] > maxes[j]) {
+			# current for-loop has exceeded bound: increment the outer loop
+
+			# reset counter for current for-loop
+			counters[j] <- 1;
+
+			# proceed to outer loop
+			j <- j - 1;
+			# check exit condition
+			# if j < 1, then all the counters have been reset
+			if (j < 1) break;
+			counters[j] <- counters[j] + 1;
+
+			# now restart loop and check the outer loop
+		}
+		# check if all counters have been reset: back to starting point
+		if (j < 1) break;
+
+	}
+	
+	perm
+}
+
+
 setClass("stage",
 	slots = c(
 		f = "function",
@@ -13,10 +83,31 @@ setClass("stage",
 	)
 );
 
+setClass("stageset",
+	slots = c(
+		set = "list"
+	),
+	validity = function(object) {
+		# all elements must be stage
+		all(unlist(lapply(object@set, is, class2="stage")))
+	}
+);
+
+setOldClass("igraph");
+
+# pipeline stores the stages as a tree graph (i.e. not a directed cyclic graph)
+# each stage only has one parent (dependency), so a breath-first search from the root
+# satisfies the dependency requirements of the stages
+# stage branching occurs by iterating through a specified set of parameters
 setClass("pipeline",
 	slots = c(
 		stages = "list",
+		levels = "list",        # list of index at each level
+		graph = "igraph",
 		output = "list"
+	),
+	prototype = prototype(
+		graph = graph.empty()
 	)
 );
 
@@ -25,7 +116,16 @@ stage <- function(f, input=list(), output=list()) {
 }
 
 pipeline <- function(stages=list()) {
-	new("pipeline", stages=stages)
+	if (length(stages) > 0) {
+		# add all stages as a chain
+		calls <- unlist(lapply(stages, function(s) s@call));
+		g <- vertices(calls);
+		g <- g + path(1:length(g));
+		levels <- as.list(1:length(g));
+		new("pipeline", stages=stages, graph=g, levels=levels)
+	} else {
+		new("pipeline", stages=stages, graph=graph.empty())
+	}
 }
 
 setGeneric("run", function(obj, x) standardGeneric("run"));
@@ -36,20 +136,24 @@ setMethod("run",
 	valueClass = "stage",
 	function(obj) {
 		# extract parameters stored specifically for this function
-		if (obj@call %in% names(obj@input)) {
-			extracted <- obj@input[[obj@call]];
+		i <- match(obj@call, names(obj@input));
+		if (!is.na(i)) {
+			extracted <- obj@input[[i]];
 			if (is.list(extracted)) {
 				# add extracted parameters, replacing any existing values
-				obj@input <- c(extracted, obj@input[setdiff(names(obj@input), names(extracted))]);o
+				obj@input <- .addParams(obj@input, extracted);
 			}
+			# remove extracted parameters
+			obj@input <- obj@input[-i];
 		}
 
-		# subset for parameters used by function
-		obj@input <- obj@input[intersect(names(obj@input), names(formals(obj@f)))];
-
+		# pass subset of parameters used by function
 		# call function and stamp time
-		obj@output <- do.call(obj@f, obj@input);
+		obj@output <- do.call(obj@f,
+			obj@input[intersect(names(obj@input), names(formals(obj@f)))]
+		);
 		obj@time <- Sys.time();
+
 		obj
 	}
 );
@@ -60,10 +164,17 @@ setMethod("run",
 	valueClass = "pipeline",
 	function(obj, x) {
 		if (length(obj@stages) > 0) {
-			for (i in 1:length(obj@stages)) {
+			# BFS traversal from root satifies the dependencies
+			# since the stages are arranged as a tree
+			walk <- graph.bfs(obj@graph, 1, father=TRUE);
+			for (v in 1:length(walk$order)) {
+				i <- walk$order[v];
 
-				# use the currently available data in x
-				obj@stages[[i]]@input <- x;
+				# get parameter values from parent stage
+				# TODO
+
+				# add currently available data in x to input of current stage
+				obj@stages[[i]]@input <- .addParams(obj@stages[[i]]@input, x);
 				obj@stages[[i]] <- run(obj@stages[[i]]);
 				y <- obj@stages[[i]]@output;
 
@@ -83,17 +194,112 @@ setMethod("+",
 	signature("pipeline", "stage"),
 	valueClass = "pipeline",
 	function(e1, e2) {
-		new("pipeline", stages=c(e1@stages, e2))
+		# add new stage as a vertex to the graph
+		g <- e1@graph + vertex(e2@call);
+		newIdx <- length(V(g));
+		if (length(e1@levels) > 0) {
+			# add edge from each stage in previous tree level to to new stage
+			g <- g + edge(
+				unlist(lapply(e1@levels[[length(e1@levels)]], function(src) c(src, newIdx)))
+			);
+		}
+		levels <- c(e1@levels, list(newIdx));
+
+		new("pipeline",
+			stages = c(e1@stages, e2),
+			levels = levels,
+			graph = g
+		)
 	}
 );
 
+
+setMethod("+",
+	signature("pipeline", "stageset"),
+	valueClass = "pipeline",
+	function(e1, e2) {
+		if (length(e2@set) == 0) return(e1);
+
+		# add new stages as a vertex to the graph
+		calls <- unlist(lapply(e2@set, function(s) s@call));
+		g <- e1@graph;
+		startIdx <- length(V(g)) + 1;
+		g <- g + vertex(calls);
+		endIdx <- length(V(g));
+		# assume index is assigned in order
+		idx <- startIdx:endIdx;
+
+		if (length(e1@levels) > 0) {
+			# add edge from each stage in previous tree level to to each new stage
+			g <- g + edge(
+				unlist(lapply(
+					e1@levels[[length(e1@levels)]],
+					function(src) {
+						lapply(idx, function(dest) c(src, dest))
+					}
+				))
+			);
+		}
+		levels <- c(e1@levels, list(idx));
+
+		new("pipeline",
+			stages = c(e1@stages, e2@set),
+			levels = levels,
+			graph = g
+		)
+	}
+);
+
+# FIXME
 # join two pipelines
 # new pipeline has no output
 setMethod("+",
 	signature("pipeline", e2="pipeline"),
 	valueClass = "pipeline",
 	function(e1, e2) {
-		new("pipeline", stages=c(e1@stages, e2@stages))
+		# join stages
+		stages <- c(e1@stages, e2@stages);
+		# no stage can be duplicated
+		stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
+		# join levels and update e2's indexing
+		levels <- c(
+			e1@levels,
+			lapply(e2@levels, function(x) x + length(e1@levels))
+		);
+		new("pipeline",
+			stages = stages,
+			levels = levels,
+			# FIXME join graph properly: relabel vertices in e2@graph
+			# and add edge from last stage in e1 to root of e2
+			graph = e1@graph %du% e2@graph
+		)
+	}
+);
+
+
+# create branching at a stage by iterating through specified parameter values in list
+# argument list should be a named list of possible values list
+# given an argument list x, names(x) are the argument names
+# for i in 1:length(x), x[[i]] is a list containing possible values for the ith argument
+setMethod("*",
+	signature("stage", "list"),
+	valueClass = "stageset",
+	function(e1, e2) {
+		paramNames <- names(formals(e1@f));
+		argNames <- names(e2);
+
+		# stop if not all arguments in list is a parameter to e1@f
+		stopifnot(all(argNames %in% paramNames));
+
+		new("stageset",
+			set = lapply(permutations(e2, simplify=FALSE),
+				function(args) {
+					names(args) <- argNames;
+					new("stage", f=e1@f, call=e1@call,
+						input=.addParams(e1@input, args))
+				}
+			)
+		)
 	}
 );
 
@@ -108,6 +314,13 @@ setMethod("show",
 		} else {
 			cat(sprintf("%s is empty\n", deparse(substitute(object))));
 		}
+	}
+);
+
+setMethod("plot",
+	"pipeline",
+	function(x, y, ...) {
+		plot(x@graph)
 	}
 );
 
@@ -136,15 +349,17 @@ zero <- function(x) {
 }
 
 input <- list(x=10, y=2, decrement=list(y=10));
-o <- new("pipeline");
+o <- pipeline();
 p <- o + stage(increment);
 q <- o + stage(decrement);
 r <- p + stage(multiply) + stage(zero);
 s <- p + stage(divide);
+u <- o + stage(increment) * list(y=5) + stage(multiply) * list(y=1:3);
 
-o <- run(o, input)
-p <- run(p, input)
-q <- run(q, input)
-r <- run(r, input)
-s <- run(s, input)
+o <- run(o, input);
+p <- run(p, input);
+q <- run(q, input);
+r <- run(r, input);
+s <- run(s, input);
+u <- run(u, input);
 

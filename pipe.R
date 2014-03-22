@@ -1,3 +1,4 @@
+library(igraph);
 
 setClass("stage",
 	slots = c(
@@ -43,11 +44,11 @@ setMethod("run",
 			}
 		}
 
-		# subset for parameters used by function
-		obj@input <- obj@input[intersect(names(obj@input), names(formals(obj@f)))];
-
 		# call function and stamp time
-		obj@output <- do.call(obj@f, obj@input);
+		# only forward subset of parameters used by function
+		obj@output <- do.call(obj@f,
+			obj@input[intersect(names(obj@input), names(formals(obj@f)))]
+		);
 		obj@time <- Sys.time();
 		obj
 	}

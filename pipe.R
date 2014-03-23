@@ -2,6 +2,7 @@ library(igraph);
 
 # TODO implement dependency graph as DAG and replace BFS with appropriate search algorithm
 # TODO allow saving to file for resuming
+# TODO heritance pattern for pipeline and optline
 
 .addParams <- function(x, y, replace=TRUE) {
 	stopifnot(is.list(x) && is.list(y));
@@ -16,6 +17,19 @@ library(igraph);
 			c(x, y[setdiff(names(y), names(x))])
 		}
 	}
+}
+
+.getFinalOutputs <- function(obj) {
+	# extract output from stages at the final level
+	outputIdx <- obj@levels[[length(obj@levels)]];
+	output <- lapply(outputIdx,
+		function(i) {
+			obj@stages[[i]]@output
+		}
+	);
+	names(output) <- unlist(lapply(outputIdx, function(i) obj@stages[[i]]@call));
+	
+	output
 }
 
 # compute all permutations of given set of levels
@@ -107,7 +121,19 @@ setClass("pipeline",
 	slots = c(
 		stages = "list",        # list of stages (in arbitrary order)
 		levels = "list",        # list of index at each level of the tree
-		graph = "igraph",       # graphical representation of pipeline
+		graph = "igraph",       # stage dependency graph of pipeline
+		output = "list"         # final output from pipline (grouped by final stages)
+	),
+	prototype = prototype(
+		graph = graph.empty()
+	)
+);
+
+setClass("optline",
+	slots = c(
+		stages = "list",        # list of stages (in arbitrary order)
+		levels = "list",        # list of index at each level of the tree
+		graph = "igraph",       # stage dependency graph of pipeline
 		output = "list"         # final output from pipline (grouped by final stages)
 	),
 	prototype = prototype(
@@ -132,7 +158,20 @@ pipeline <- function(stages=list()) {
 	}
 }
 
-setGeneric("run", function(obj, x) standardGeneric("run"));
+optline <- function(stages=list()) {
+	if (length(stages) > 0) {
+		# add all stages as a chain
+		calls <- unlist(lapply(stages, function(s) s@call));
+		g <- vertices(calls);
+		g <- g + path(1:length(g));
+		levels <- as.list(1:length(g));
+		new("optline", stages=stages, graph=g, levels=levels)
+	} else {
+		new("optline", stages=stages, graph=graph.empty())
+	}
+}
+
+setGeneric("run", function(obj, x, ...) standardGeneric("run"));
 
 # execute stage with pre-supplied input
 setMethod("run",
@@ -162,88 +201,187 @@ setMethod("run",
 	}
 );
 
-# TODO parallel execution
 # return the executed pipeline
 setMethod("run",
 	signature("pipeline", "list"),
 	valueClass = "pipeline",
-	function(obj, x) {
+	function(obj, x, plapply=lapply, propagate=TRUE) {
 		# x stores the current set of global parameter values
 
 		if (length(obj@stages) > 0) {
 
-			# BFS traversal from root satifies the dependencies
-			# since the stages are arranged as a tree
-			walk <- graph.bfs(obj@graph, 1, father=TRUE);
+			# since the dependency graph is a tree,
+			# BFS traversal from root satifies the dependencies and
+			# stages with same distance from root (at same level) can be completed in parallel
+			walk <- graph.bfs(obj@graph, 1, father=TRUE, dist=TRUE);
 
-			for (v in 1:length(walk$order)) {
-				i <- walk$order[v];
+			# FIXME BFS is not appropriate here,
+			# unless the dependency tree is turned back into a tree!
 
-				# add and overwrite global values with parent stage's output values (if available),
-				# then add and overwrite values with current stage's parameter values
-				p <- walk$father[v]
-				if (p > 0) {
-					obj@stages[[i]]@input <- .addParams(x,
-						.addParams(obj@stages[[p]]@output, obj@stages[[i]]@input));
-				} else {
-					obj@stages[[i]]@input <- .addParams(x, obj@stages[[i]]@input);
+			# this should be equivalent to obj@levels
+			#tlevels <- lapply(sort(unique(walk$dist)),
+			#	function(d) which(walk$dist == d)
+			#);
+
+			for (idxAtLevel in obj@levels) {
+
+				# execute all stages at same level in parallel
+				# no side-effects permitted
+				stages <- plapply(idxAtLevel,
+					function(i) {
+						# i is the index of the current stage
+						stage <- obj@stages[[i]];
+						# index of parent stage
+						p <- walk$father[match(i, walk$order)]
+
+						# add and overwrite global values with parent stage's 
+						# output values (if available),
+						# then add and overwrite values with current stage's
+						# parameter values
+						if (p > 0) {
+							stage@input <- .addParams(x,
+								.addParams(obj@stages[[p]]@output, stage@input));
+						} else {
+							stage@input <- .addParams(x, stage@input);
+						}
+
+						run(stage)
+					}
+				);
+
+				# replace old stages
+				obj@stages[idxAtLevel] <- stages;
+
+				# propagate outputs to global variables
+				# s.t. each stage does not have to receive all its inputs from its parent
+				if (propagate) {
+					for (y in lapply(stages, function(s) s@output)) {
+						x <- .addParams(x, y);
+					}
 				}
-
-				obj@stages[[i]] <- run(obj@stages[[i]]);
-				y <- obj@stages[[i]]@output;
-
-				# add output to global variables
-				x <- .addParams(x, y);
 			}
 
-			# extract output
-			outputIdx <- obj@levels[[length(obj@levels)]];
-			output <- lapply(outputIdx,
-				function(i) {
-					obj@stages[[i]]@output
-				}
-			);
-			names(output) <- unlist(lapply(outputIdx, function(i) obj@stages[[i]]@call));
-			obj@output <- output;
+			obj@output <- .getFinalOutputs(obj);
 		}
 
 		obj
 	}
 );
 
+
+# return the executed pipeline
+setMethod("run",
+	signature("optline", "list"),
+	valueClass = "optline",
+	function(obj, x, plapply=lapply, propagate=TRUE) {
+		# x stores the current set of global parameter values
+
+		if (length(obj@stages) > 0) {
+
+			# FIXME BFS does not work here
+			# traverse by level, choose an optimal each level, as parent to next level
+
+			for (idxAtLevel in obj@levels) {
+
+				# execute all stages at same level in parallel
+				# no side-effects permitted
+				stages <- plapply(idxAtLevel,
+					function(i) {
+						# i is the index of the current stage
+						stage <- obj@stages[[i]];
+
+						# index of parent stage
+						#p <- TODO;
+
+						# add and overwrite global values with parent stage's 
+						# output values (if available),
+						# then add and overwrite values with current stage's
+						# parameter values
+						if (p > 0) {
+							stage@input <- .addParams(x,
+								.addParams(obj@stages[[p]]@output, stage@input));
+						} else {
+							stage@input <- .addParams(x, stage@input);
+						}
+
+						run(stage)
+					}
+				);
+
+				# replace old stages
+				obj@stages[idxAtLevel] <- stages;
+
+				# propagate outputs to global variables
+				# s.t. each stage does not have to receive all its inputs from its parent
+				if (propagate) {
+					for (y in lapply(stages, function(s) s@output)) {
+						x <- .addParams(x, y);
+					}
+				}
+			}
+
+			obj@output <- .getFinalOutputs(obj);
+		}
+
+		obj
+	}
+);
+
+
 # append a stage to a pipeline
 # new pipeline has no output
-# TODO add paramter validation
+# TODO add paramter validation (difficult without requiring user to specify names of output variable and perhaps times) in the construction of stages...
 setMethod("+",
 	signature("pipeline", "stage"),
 	valueClass = "pipeline",
 	function(e1, e2) {
-		# add new stage as a vertex to the graph
-		g <- e1@graph + vertex(e2@call);
-		newIdx <- length(V(g));
-		if (length(e1@levels) > 0) {
+
+		# FIXME In order to maintain tree structure, added stages need to be duplicated!
+		# duplicated stages are needed to store input and ouputs
+
+		g <- e1@graph;
+
+		# add new stage as a vertex (or vertices) to the graph
+		if (length(e1@levels) == 0) {
+			# no preceding level: just add one vertex
+			g <- g + vertex(e2@call);
+			stages <- e2;
+			newIdx <- length(V(g));
+		} else {
+			# duplicate new stage for each stage in the preceding level
+			prevLevelIdx <- e1@levels[[length(e1@levels)]];
+			startIdx <- length(V(g)) + 1;
+			g <- g + vertex(rep(e2@call, length(prevLevelIdx)));
+			newIdx <- startIdx:length(V(g));
+			# replicate stage
+			stages <- lapply(prevLevelIdx, function(i) e2);
 			# add edge from each stage in previous tree level to to new stage
 			g <- g + edge(
-				unlist(lapply(e1@levels[[length(e1@levels)]], function(src) c(src, newIdx)))
+				unlist(mapply(
+					function(src, dest) c(src, dest),
+					prevLevelIdx, newIdx, SIMPLIFY=FALSE
+				))
 			);
 		}
-		levels <- c(e1@levels, list(newIdx));
 
 		new("pipeline",
-			stages = c(e1@stages, e2),
-			levels = levels,
+			stages = c(e1@stages, stages),
+			levels = c(e1@levels, list(newIdx)),
 			graph = g
 		)
 	}
 );
 
-
-# TODO add parameter validation
+# FIXME
+# TODO add parameter validation... (only meaningful if 'propagate' is disabled in 'run')
 setMethod("+",
 	signature("pipeline", "stageset"),
 	valueClass = "pipeline",
 	function(e1, e2) {
 		if (length(e2@set) == 0) return(e1);
+
+		# FIXME In order to maintain tree structure, added stages need to be duplicated!
+		# duplicated stages are needed to store input and ouputs
 
 		# add new stages as a vertex to the graph
 		calls <- unlist(lapply(e2@set, function(s) s@call));
@@ -275,6 +413,45 @@ setMethod("+",
 	}
 );
 
+# append a stage to an optline
+setMethod("+",
+	signature("optline", "stage"),
+	valueClass = "optline",
+	function(e1, e2) {
+		new("optline",
+			stages = c(e1@stages, e2),
+			levels = c(e1@levels, list(length(e1@stages))),
+			# add vertex, but add edges later (after/during optimization)
+			graph = e1@graph + vertex(e2@call)
+		)
+	}
+);
+
+# TODO add parameter validation
+setMethod("+",
+	signature("optline", "stageset"),
+	valueClass = "optline",
+	function(e1, e2) {
+		if (length(e2@set) == 0) return(e1);
+
+		# add new stages as a vertex to the graph
+		# edges will be added during/after optimization
+		calls <- unlist(lapply(e2@set, function(s) s@call));
+		g <- e1@graph;
+		startIdx <- length(V(g)) + 1;
+		g <- g + vertex(calls);
+		endIdx <- length(V(g));
+		# assume index is assigned in order
+		idx <- startIdx:endIdx;
+
+		new("optline",
+			stages = c(e1@stages, e2@set),
+			levels = c(e1@levels, list(idx)),
+			graph = g
+		)
+	}
+);
+
 # FIXME
 # join two pipelines
 # new pipeline has no output
@@ -286,8 +463,9 @@ setMethod("+",
 		stop("unimplemented");
 		# join stages
 		stages <- c(e1@stages, e2@stages);
-		# no stage can be duplicated
-		stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
+		# FIXME make this function work even when stages are duplicated, which will be the case
+		# no stage can be duplicated 
+		#stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
 		# join levels and update e2's indexing
 		levels <- c(
 			e1@levels,
@@ -334,26 +512,39 @@ setMethod("*",
 	}
 );
 
+.pipelineShow <- .optlineShow <- function(object) {
+	if (length(object@stages) > 0) {
+		cat("stages:\n");
+		cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n\n");
+		cat("output:\n");
+		print(object@output);		
+	} else {
+		cat(sprintf("%s is empty\n", deparse(substitute(object))));
+	}
+}
+
 setMethod("show",
 	"pipeline",
-	function(object) {
-		if (length(object@stages) > 0) {
-			cat("pipeline:\n");
-			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n\n");
-			cat("output:\n");
-			print(object@output);		
-		} else {
-			cat(sprintf("%s is empty\n", deparse(substitute(object))));
-		}
-	}
+	.pipelineShow
 );
+
+setMethod("show",
+	"optline",
+	.optlineShow
+);
+
+.pipelinePlot <- .optlinePlot <- function(x, y, ...) plot(x@graph);
 
 setMethod("plot",
 	"pipeline",
-	function(x, y, ...) {
-		plot(x@graph)
-	}
+	.pipelinePlot
 );
+
+setMethod("plot",
+	"optline",
+	.optlinePlot
+);
+
 
 increment <- function(x, b) {
 	list(x = x + b)
@@ -381,19 +572,21 @@ zero <- function(x) {
 
 input <- list(x=10, b=2, decrement=list(b=5));
 o <- pipeline();
+
 p <- o + stage(increment);
 q <- o + stage(decrement);
 r <- p + stage(multiply) + stage(zero);
-s <- p + stage(divide);
+s <- o + stage(multiply) * list(b=1:3) + stage(increment) * list(b=10:15);
 u <- o + stage(increment) * list(b=5) + stage(multiply) * list(b=1:3);
 v <- o + stage(decrement) + stage(divide) * list(b=2:4);
 w <- o + stage(multiply) * list(x=1:3, b=3:7);
+
 
 o <- run(o, input);
 p <- run(p, input);
 q <- run(q, input);
 r <- run(r, input);
-s <- run(s, input);
+s <- run(s, list(x=10), plapply=mclapply);
 u <- run(u, input);
 v <- run(v, input);
 w <- run(w, input);

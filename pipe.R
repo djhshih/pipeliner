@@ -1,5 +1,7 @@
 library(igraph);
 
+# TODO implement dependency graph as DAG and replace BFS with appropriate search algorithm
+
 .addParams <- function(x, y, replace=TRUE) {
 	stopifnot(is.list(x) && is.list(y));
 	if (length(x) == 0) {
@@ -139,12 +141,12 @@ setMethod("run",
 		i <- match(obj@call, names(obj@input));
 		if (!is.na(i)) {
 			extracted <- obj@input[[i]];
+			input <- obj@input[-i];
 			if (is.list(extracted)) {
 				# add extracted parameters, replacing any existing values
-				obj@input <- .addParams(obj@input, extracted);
+				obj@input <- .addParams(input, extracted);
 			}
 			# remove extracted parameters
-			obj@input <- obj@input[-i];
 		}
 
 		# pass subset of parameters used by function
@@ -163,6 +165,8 @@ setMethod("run",
 	signature("pipeline", "list"),
 	valueClass = "pipeline",
 	function(obj, x) {
+		# x stores the current set of global parameter values
+
 		if (length(obj@stages) > 0) {
 			# BFS traversal from root satifies the dependencies
 			# since the stages are arranged as a tree
@@ -170,17 +174,21 @@ setMethod("run",
 			for (v in 1:length(walk$order)) {
 				i <- walk$order[v];
 
-				# get parameter values from parent stage
-				# TODO
+				# add and overwrite global values with parent stage's output values (if available),
+				# then add and overwrite values with current stage's parameter values
+				p <- walk$father[v]
+				if (p > 0) {
+					obj@stages[[i]]@input <- .addParams(x,
+						.addParams(obj@stages[[p]]@output, obj@stages[[i]]@input));
+				} else {
+					obj@stages[[i]]@input <- .addParams(x, obj@stages[[i]]@input);
+				}
 
-				# add currently available data in x to input of current stage
-				obj@stages[[i]]@input <- .addParams(obj@stages[[i]]@input, x);
 				obj@stages[[i]] <- run(obj@stages[[i]]);
 				y <- obj@stages[[i]]@output;
 
-				# add variables and replace existing variables
-				vars.old <- setdiff(names(x), names(y));
-				x <- c(x[vars.old], y);
+				# add output to global variables
+				x <- .addParams(x, y);
 			}
 			obj@output <- x;
 		}
@@ -190,6 +198,7 @@ setMethod("run",
 
 # append a stage to a pipeline
 # new pipeline has no output
+# TODO add paramter validation
 setMethod("+",
 	signature("pipeline", "stage"),
 	valueClass = "pipeline",
@@ -214,6 +223,7 @@ setMethod("+",
 );
 
 
+# TODO add paramter validation
 setMethod("+",
 	signature("pipeline", "stageset"),
 	valueClass = "pipeline",
@@ -257,9 +267,12 @@ setMethod("+",
 	signature("pipeline", e2="pipeline"),
 	valueClass = "pipeline",
 	function(e1, e2) {
+		# FIXME finish implementation
+		stop("unimplemented");
 		# join stages
 		stages <- c(e1@stages, e2@stages);
 		# no stage can be duplicated
+		# FIXME allow stage duplication?
 		stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
 		# join levels and update e2's indexing
 		levels <- c(
@@ -288,15 +301,19 @@ setMethod("*",
 		paramNames <- names(formals(e1@f));
 		argNames <- names(e2);
 
-		# stop if not all arguments in list is a parameter to e1@f
+		# all arguments in list must be a parameter to e1@f
 		stopifnot(all(argNames %in% paramNames));
 
 		new("stageset",
 			set = lapply(permutations(e2, simplify=FALSE),
 				function(args) {
 					names(args) <- argNames;
-					new("stage", f=e1@f, call=e1@call,
-						input=.addParams(e1@input, args))
+					new("stage",
+						f=e1@f,
+						call=sprintf("%s(%s)", e1@call,
+							paste(paste(argNames, args, sep="="), collapse=", ")),
+						input=.addParams(e1@input, args)
+					)
 				}
 			)
 		)
@@ -308,7 +325,7 @@ setMethod("show",
 	function(object) {
 		if (length(object@stages) > 0) {
 			cat("pipeline:\n");
-			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=" -> "), "\n");
+			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n");
 			cat("output:\n");
 			print(object@output);		
 		} else {
@@ -348,13 +365,15 @@ zero <- function(x) {
 	list(x=0)
 }
 
-input <- list(x=10, y=2, decrement=list(y=10));
+input <- list(x=10, y=2, decrement=list(y=5));
 o <- pipeline();
 p <- o + stage(increment);
 q <- o + stage(decrement);
 r <- p + stage(multiply) + stage(zero);
 s <- p + stage(divide);
 u <- o + stage(increment) * list(y=5) + stage(multiply) * list(y=1:3);
+v <- o + stage(decrement) + stage(divide) * list(y=2:4);
+w <- o + stage(multiply) * list(x=1:3, y=3:7);
 
 o <- run(o, input);
 p <- run(p, input);
@@ -362,4 +381,6 @@ q <- run(q, input);
 r <- run(r, input);
 s <- run(s, input);
 u <- run(u, input);
+v <- run(v, input);
+w <- run(w, input);
 

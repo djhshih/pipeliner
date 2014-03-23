@@ -1,6 +1,7 @@
 library(igraph);
 
 # TODO implement dependency graph as DAG and replace BFS with appropriate search algorithm
+# TODO allow saving to file for resuming
 
 .addParams <- function(x, y, replace=TRUE) {
 	stopifnot(is.list(x) && is.list(y));
@@ -19,7 +20,7 @@ library(igraph);
 
 # compute all permutations of given set of levels
 # x[[i]][[j]] = jth level of ith variable
-permutations <- function(x, simplify=TRUE) {
+.permutations <- function(x, simplify=TRUE) {
 
 	# number of nested for-loops
 	n <- length(x);
@@ -95,6 +96,7 @@ setClass("stageset",
 	}
 );
 
+# declare that igraph is a class s.t. it can be used in pipeline's class definition
 setOldClass("igraph");
 
 # pipeline stores the stages as a tree graph (i.e. not a directed cyclic graph)
@@ -103,10 +105,10 @@ setOldClass("igraph");
 # stage branching occurs by iterating through a specified set of parameters
 setClass("pipeline",
 	slots = c(
-		stages = "list",
-		levels = "list",        # list of index at each level
-		graph = "igraph",
-		output = "list"
+		stages = "list",        # list of stages (in arbitrary order)
+		levels = "list",        # list of index at each level of the tree
+		graph = "igraph",       # graphical representation of pipeline
+		output = "list"         # final output from pipline (grouped by final stages)
 	),
 	prototype = prototype(
 		graph = graph.empty()
@@ -160,6 +162,7 @@ setMethod("run",
 	}
 );
 
+# TODO parallel execution
 # return the executed pipeline
 setMethod("run",
 	signature("pipeline", "list"),
@@ -168,9 +171,11 @@ setMethod("run",
 		# x stores the current set of global parameter values
 
 		if (length(obj@stages) > 0) {
+
 			# BFS traversal from root satifies the dependencies
 			# since the stages are arranged as a tree
 			walk <- graph.bfs(obj@graph, 1, father=TRUE);
+
 			for (v in 1:length(walk$order)) {
 				i <- walk$order[v];
 
@@ -190,8 +195,18 @@ setMethod("run",
 				# add output to global variables
 				x <- .addParams(x, y);
 			}
-			obj@output <- x;
+
+			# extract output
+			outputIdx <- obj@levels[[length(obj@levels)]];
+			output <- lapply(outputIdx,
+				function(i) {
+					obj@stages[[i]]@output
+				}
+			);
+			names(output) <- unlist(lapply(outputIdx, function(i) obj@stages[[i]]@call));
+			obj@output <- output;
 		}
+
 		obj
 	}
 );
@@ -223,7 +238,7 @@ setMethod("+",
 );
 
 
-# TODO add paramter validation
+# TODO add parameter validation
 setMethod("+",
 	signature("pipeline", "stageset"),
 	valueClass = "pipeline",
@@ -272,7 +287,6 @@ setMethod("+",
 		# join stages
 		stages <- c(e1@stages, e2@stages);
 		# no stage can be duplicated
-		# FIXME allow stage duplication?
 		stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
 		# join levels and update e2's indexing
 		levels <- c(
@@ -282,7 +296,7 @@ setMethod("+",
 		new("pipeline",
 			stages = stages,
 			levels = levels,
-			# FIXME join graph properly: relabel vertices in e2@graph
+			# FIXME join graph properly: re-label vertices in e2@graph
 			# and add edge from last stage in e1 to root of e2
 			graph = e1@graph %du% e2@graph
 		)
@@ -298,14 +312,14 @@ setMethod("*",
 	signature("stage", "list"),
 	valueClass = "stageset",
 	function(e1, e2) {
-		paramNames <- names(formals(e1@f));
 		argNames <- names(e2);
 
 		# all arguments in list must be a parameter to e1@f
+		paramNames <- names(formals(e1@f));
 		stopifnot(all(argNames %in% paramNames));
 
 		new("stageset",
-			set = lapply(permutations(e2, simplify=FALSE),
+			set = lapply(.permutations(e2, simplify=FALSE),
 				function(args) {
 					names(args) <- argNames;
 					new("stage",
@@ -325,7 +339,7 @@ setMethod("show",
 	function(object) {
 		if (length(object@stages) > 0) {
 			cat("pipeline:\n");
-			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n");
+			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n\n");
 			cat("output:\n");
 			print(object@output);		
 		} else {
@@ -341,39 +355,39 @@ setMethod("plot",
 	}
 );
 
-increment <- function(x, y) {
-	list(x = x + y)
+increment <- function(x, b) {
+	list(x = x + b)
 }
 
-decrement <- function(x, y) {
-	list(x = x - y)
+decrement <- function(x, b) {
+	list(x = x - b)
 }
 
-multiply <- function(x, y) {
-	list(x = x * y)
+multiply <- function(x, b) {
+	list(x = x * b)
 }
 
-divide <- function(x, y) {
-	list(x = x / y)
+divide <- function(x, b) {
+	list(x = x / b)
 }
 
-exponenitate <- function(x, y) {
-	list(x = x * y)
+exponenitate <- function(x, b) {
+	list(x = x * b)
 }
 
 zero <- function(x) {
 	list(x=0)
 }
 
-input <- list(x=10, y=2, decrement=list(y=5));
+input <- list(x=10, b=2, decrement=list(b=5));
 o <- pipeline();
 p <- o + stage(increment);
 q <- o + stage(decrement);
 r <- p + stage(multiply) + stage(zero);
 s <- p + stage(divide);
-u <- o + stage(increment) * list(y=5) + stage(multiply) * list(y=1:3);
-v <- o + stage(decrement) + stage(divide) * list(y=2:4);
-w <- o + stage(multiply) * list(x=1:3, y=3:7);
+u <- o + stage(increment) * list(b=5) + stage(multiply) * list(b=1:3);
+v <- o + stage(decrement) + stage(divide) * list(b=2:4);
+w <- o + stage(multiply) * list(x=1:3, b=3:7);
 
 o <- run(o, input);
 p <- run(p, input);

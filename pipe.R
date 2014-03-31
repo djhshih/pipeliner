@@ -121,6 +121,8 @@ setClass("pipeline",
 	slots = c(
 		stages = "list",        # list of stages (in arbitrary order)
 		levels = "list",        # list of index at each level of the tree
+		srcNodes = "numeric",   # index of source nodes in graph
+		destNodes = "numeric",  # index of destination nodes in graph
 		graph = "igraph",       # stage dependency graph of pipeline
 		output = "list"         # final output from pipline (grouped by final stages)
 	),
@@ -336,9 +338,6 @@ setMethod("+",
 	valueClass = "pipeline",
 	function(e1, e2) {
 
-		# FIXME In order to maintain tree structure, added stages need to be duplicated!
-		# duplicated stages are needed to store input and ouputs
-
 		g <- e1@graph;
 
 		# add new stage as a vertex (or vertices) to the graph
@@ -346,14 +345,15 @@ setMethod("+",
 			# no preceding level: just add one vertex
 			g <- g + vertex(e2@call);
 			stages <- e2;
+			prevLevelIdx <- NULL;
 			newIdx <- length(V(g));
 		} else {
-			# duplicate new stage for each stage in the preceding level
+			# duplicate vertex for new stage for each stage in the preceding level
 			prevLevelIdx <- e1@levels[[length(e1@levels)]];
 			startIdx <- length(V(g)) + 1;
 			g <- g + vertex(rep(e2@call, length(prevLevelIdx)));
 			newIdx <- startIdx:length(V(g));
-			# replicate stage
+			# replicate new stage once for each stage in previous level
 			stages <- lapply(prevLevelIdx, function(i) e2);
 			# add edge from each stage in previous tree level to to new stage
 			g <- g + edge(
@@ -367,6 +367,8 @@ setMethod("+",
 		new("pipeline",
 			stages = c(e1@stages, stages),
 			levels = c(e1@levels, list(newIdx)),
+			srcNodes = c(e1@srcNodes, prevLevelIdx),
+			destNodes = c(e1@destNodes, newIdx),
 			graph = g
 		)
 	}
@@ -380,34 +382,47 @@ setMethod("+",
 	function(e1, e2) {
 		if (length(e2@set) == 0) return(e1);
 
-		# FIXME In order to maintain tree structure, added stages need to be duplicated!
+		# In order to maintain tree structure, added stages need to be duplicated!
 		# duplicated stages are needed to store input and ouputs
 
-		# add new stages as a vertex to the graph
-		calls <- unlist(lapply(e2@set, function(s) s@call));
 		g <- e1@graph;
 		startIdx <- length(V(g)) + 1;
-		g <- g + vertex(calls);
-		endIdx <- length(V(g));
-		# assume index is assigned in order
-		idx <- startIdx:endIdx;
+		calls <- unlist(lapply(e2@set, function(s) s@call));
 
-		if (length(e1@levels) > 0) {
+		# add new stages as vertices to the graph
+		if (length(e1@levels) == 0) {
+			# no preceding level: just add the vertices once
+			g <- g + vertex(calls);
+			# assume index is assigned in order
+			newIdx <- startIdx:length(V(g));
+			srcNodes <- NULL;
+			stages <- e2@set;
+		} else {
+			# duplicate vertices of new stages for each stage in the preceding level
+			prevLevelIdx <- e1@levels[[length(e1@levels)]];
+			# replicate new stages in tandem
+			g <- g + vertex(rep(calls, times=length(prevLevelIdx)));
+			newIdx <- startIdx:length(V(g));
+			# replicate new stage once for each stage in previous level
+			stages <- unlist(lapply(prevLevelIdx, function(i) e2@set), recursive=FALSE);
 			# add edge from each stage in previous tree level to to each new stage
+			# in the connectivity pair table, last index varies fastest
+			srcNodes <- rep(prevLevelIdx, each=length(calls));
 			g <- g + edge(
-				unlist(lapply(
-					e1@levels[[length(e1@levels)]],
-					function(src) {
-						lapply(idx, function(dest) c(src, dest))
-					}
+				unlist(mapply(
+					function(src, dest) c(src, dest),
+					srcNodes,
+					newIdx,
+					SIMPLIFY=FALSE
 				))
 			);
 		}
-		levels <- c(e1@levels, list(idx));
 
 		new("pipeline",
-			stages = c(e1@stages, e2@set),
-			levels = levels,
+			stages = c(e1@stages, stages),
+			levels = c(e1@levels, list(newIdx)),
+			srcNodes = c(e1@srcNodes, srcNodes),
+			destNodes = c(e1@destNodes, newIdx),
 			graph = g
 		)
 	}
@@ -570,6 +585,11 @@ zero <- function(x) {
 	list(x=0)
 }
 
+
+
+library(parallel);
+
+
 input <- list(x=10, b=2, decrement=list(b=5));
 o <- pipeline();
 
@@ -586,7 +606,8 @@ o <- run(o, input);
 p <- run(p, input);
 q <- run(q, input);
 r <- run(r, input);
-s <- run(s, list(x=10), plapply=mclapply);
+s <- run(s, list(x=10));
+#s <- run(s, list(x=10), plapply=mclapply);
 u <- run(u, input);
 v <- run(v, input);
 w <- run(w, input);

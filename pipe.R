@@ -105,7 +105,7 @@ setClass("stageset",
 		set = "list"
 	),
 	validity = function(object) {
-		# all elements must be stage
+		# all elements must be a stage
 		all(unlist(lapply(object@set, is, class2="stage")))
 	}
 );
@@ -135,8 +135,9 @@ setClass("optline",
 	slots = c(
 		stages = "list",        # list of stages (in arbitrary order)
 		levels = "list",        # list of index at each level of the tree
+		optStages = "list",     # list of index of optmized stages (in order of level)
 		graph = "igraph",       # stage dependency graph of pipeline
-		output = "list"         # final output from pipline (grouped by final stages)
+		output = "list"         # final output from optimized pipline (grouped by final stages)
 	),
 	prototype = prototype(
 		graph = graph.empty()
@@ -240,7 +241,6 @@ setMethod("run",
 						# add global variables to input (no overwriting)
 						# NB  do this after the parent variables,
 						# because the parent variables override the global variables
-
 						stage@input <- .addParams(x, input);
 
 						run(stage)
@@ -257,6 +257,7 @@ setMethod("run",
 						x <- .addParams(x, y);
 					}
 				}
+
 			}
 
 			obj@output <- .getFinalOutputs(obj);
@@ -267,17 +268,24 @@ setMethod("run",
 );
 
 
-# return the executed pipeline
+# return the optimized pipeline
+# which.opt may select more than one stage
 setMethod("run",
 	signature("optline", "list"),
 	valueClass = "optline",
-	function(obj, x, plapply=lapply, propagate=TRUE) {
+	function(obj, x, objective, which.opt=NULL, plapply=lapply, propagate=TRUE) {
 		# x stores the current set of global parameter values
+
+		if (is.null(which.opt)) {
+			which.opt <- function(x) which.max(unlist(x));
+		}
+
+		optStages <- list();
 
 		if (length(obj@stages) > 0) {
 
-			# FIXME BFS does not work here
-			# traverse by level, choose an optimal each level, as parent to next level
+			# first level has no parent
+			optIdx <- 0;
 
 			for (idxAtLevel in obj@levels) {
 
@@ -288,19 +296,19 @@ setMethod("run",
 						# i is the index of the current stage
 						stage <- obj@stages[[i]];
 
-						# index of parent stage
-						#p <- TODO;
+						input <- stage@input;
 
-						# add and overwrite global values with parent stage's 
-						# output values (if available),
-						# then add and overwrite values with current stage's
-						# parameter values
-						if (p > 0) {
-							stage@input <- .addParams(x,
-								.addParams(obj@stages[[p]]@output, stage@input));
-						} else {
-							stage@input <- .addParams(x, stage@input);
+						# add parents' output variables to input (no overwriting)
+						for (p in optIdx) {
+							if (p > 0) {
+								input <- .addParams(obj@stages[[p]]@output, input);
+							}
 						}
+
+						# add global variables to input (no overwriting)
+						# NB  do this after the parent variables,
+						# because the parent variables override the global variables
+						stage@input <- .addParams(x, input);
 
 						run(stage)
 					}
@@ -309,6 +317,13 @@ setMethod("run",
 				# replace old stages
 				obj@stages[idxAtLevel] <- stages;
 
+				# choose the optimal stage(s) at the current level to serve as the parent of the next level
+				# extract the objective variable and select the optimal
+				optIdx <- which.opt(lapply(stages, function(s) s@output[[objective]]));
+
+				# record optimal stage(s)
+				optStages <- c(optStages, optIdx);
+
 				# propagate outputs to global variables
 				# s.t. each stage does not have to receive all its inputs from its parent
 				if (propagate) {
@@ -316,9 +331,11 @@ setMethod("run",
 						x <- .addParams(x, y);
 					}
 				}
+
 			}
 
-			obj@output <- .getFinalOutputs(obj);
+			obj@output <- .getFinalOutputs(obj)[[optIdx]];
+			obj@optStages <- optStages;
 		}
 
 		obj
@@ -370,7 +387,6 @@ setMethod("+",
 	}
 );
 
-# FIXME
 # TODO add parameter validation... (only meaningful if 'propagate' is disabled in 'run')
 setMethod("+",
 	signature("pipeline", "stageset"),

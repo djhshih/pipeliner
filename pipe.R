@@ -217,9 +217,6 @@ setMethod("run",
 			# stages with same distance from root (at same level) can be completed in parallel
 			walk <- graph.bfs(obj@graph, 1, father=TRUE, dist=TRUE);
 
-			# FIXME BFS is not appropriate here,
-			# unless the dependency tree is turned back into a tree!
-
 			# this should be equivalent to obj@levels
 			#tlevels <- lapply(sort(unique(walk$dist)),
 			#	function(d) which(walk$dist == d)
@@ -234,7 +231,7 @@ setMethod("run",
 						# i is the index of the current stage
 						stage <- obj@stages[[i]];
 						# index of parent stage
-						p <- walk$father[match(i, walk$order)]
+						p <- walk$father[i];
 
 						# add and overwrite global values with parent stage's 
 						# output values (if available),
@@ -244,6 +241,7 @@ setMethod("run",
 							stage@input <- .addParams(x,
 								.addParams(obj@stages[[p]]@output, stage@input));
 						} else {
+							# no parent
 							stage@input <- .addParams(x, stage@input);
 						}
 
@@ -345,7 +343,7 @@ setMethod("+",
 			# no preceding level: just add one vertex
 			g <- g + vertex(e2@call);
 			stages <- e2;
-			prevLevelIdx <- NULL;
+			prevLevelIdx <- 0L;
 			newIdx <- length(V(g));
 		} else {
 			# duplicate vertex for new stage for each stage in the preceding level
@@ -395,7 +393,7 @@ setMethod("+",
 			g <- g + vertex(calls);
 			# assume index is assigned in order
 			newIdx <- startIdx:length(V(g));
-			srcNodes <- NULL;
+			srcNodes <- rep(0L, length(newIdx));
 			stages <- e2@set;
 		} else {
 			# duplicate vertices of new stages for each stage in the preceding level

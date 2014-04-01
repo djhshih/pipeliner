@@ -213,14 +213,11 @@ setMethod("run",
 		if (length(obj@stages) > 0) {
 
 			# since the dependency graph is a tree,
-			# BFS traversal from root satifies the dependencies and
 			# stages with same distance from root (at same level) can be completed in parallel
-			walk <- graph.bfs(obj@graph, 1, father=TRUE, dist=TRUE);
 
-			# this should be equivalent to obj@levels
-			#tlevels <- lapply(sort(unique(walk$dist)),
-			#	function(d) which(walk$dist == d)
-			#);
+			# build list of vectors of parent nodes/indices (one vector for each node)
+			parents <- split(obj@srcNodes, obj@destNodes);
+			parents <- parents[order(as.numeric(names(parents)))];
 
 			for (idxAtLevel in obj@levels) {
 
@@ -230,20 +227,21 @@ setMethod("run",
 					function(i) {
 						# i is the index of the current stage
 						stage <- obj@stages[[i]];
-						# index of parent stage
-						p <- walk$father[i];
 
-						# add and overwrite global values with parent stage's 
-						# output values (if available),
-						# then add and overwrite values with current stage's
-						# parameter values
-						if (p > 0) {
-							stage@input <- .addParams(x,
-								.addParams(obj@stages[[p]]@output, stage@input));
-						} else {
-							# no parent
-							stage@input <- .addParams(x, stage@input);
+						input <- stage@input;
+
+						# add parents' output variables to input (no overwriting)
+						for (p in parents[[i]]) {
+							if (p > 0) {
+								input <- .addParams(obj@stages[[p]]@output, input);
+							}
 						}
+
+						# add global variables to input (no overwriting)
+						# NB  do this after the parent variables,
+						# because the parent variables override the global variables
+
+						stage@input <- .addParams(x, input);
 
 						run(stage)
 					}

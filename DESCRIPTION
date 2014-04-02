@@ -1,0 +1,10 @@
+Package: piper
+Title: Pipeline management system in R
+Version: 0.1
+Date: 2014-04-02
+Author: David J H Shih
+Maintainer: David J H Shih <djh.shih@gmail.com>
+Description: A system for managing stages of a pipeline and optimizing parameters. It allows users to build pipelines by combining stages as a tree, where each stage can have at most one parent. Parallelization is possible within each level of the pipeline tree.
+Depends: igraph
+Suggests: parallel
+License: GPL (>= 3)

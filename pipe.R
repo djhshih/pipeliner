@@ -19,6 +19,19 @@ library(igraph);
 	}
 }
 
+.addEdges <- function(g, srcNodes, destNodes) {
+	# ignore all invalid edges
+	idx <- srcNodes > 0;
+	g + edge(
+		unlist(mapply(
+			function(src, dest) c(src, dest),
+			srcNodes[idx],
+			destNodes[idx],
+			SIMPLIFY=FALSE
+		))
+	)
+}
+
 .getFinalOutputs <- function(obj) {
 	# extract output from stages at the final level
 	outputIdx <- obj@levels[[length(obj@levels)]];
@@ -86,7 +99,6 @@ library(igraph);
 	perm
 }
 
-
 setClass("stage",
 	slots = c(
 		f = "function",
@@ -135,6 +147,8 @@ setClass("optline",
 	slots = c(
 		stages = "list",        # list of stages (in arbitrary order)
 		levels = "list",        # list of index at each level of the tree
+		srcNodes = "numeric",   # index of source nodes in graph
+		destNodes = "numeric",  # index of destination nodes in graph
 		optStages = "list",     # list of index of optmized stages (in order of level)
 		graph = "igraph",       # stage dependency graph of pipeline
 		output = "list"         # final output from optimized pipline (grouped by final stages)
@@ -269,7 +283,9 @@ setMethod("run",
 
 
 # return the optimized pipeline
-# which.opt may select more than one stage
+# which.opt may only select one stage
+# TODO  to allow which.opt select more than one stage, the optline build function needs to replicate each level
+#       of added stages for a pre-specified number of times
 setMethod("run",
 	signature("optline", "list"),
 	valueClass = "optline",
@@ -282,12 +298,19 @@ setMethod("run",
 
 		optStages <- list();
 
+		# number of nodes at each level
+		nNodesAtLevel <- unlist(lapply(obj@levels, function(idx) length(idx)));
+		# total number of nodes before each level
+		cumTotalNodes <- cumsum(c(0, nNodesAtLevel[1:(length(nNodesAtLevel)-1)]));
+
 		if (length(obj@stages) > 0) {
 
 			# first level has no parent
 			optIdx <- 0;
 
-			for (idxAtLevel in obj@levels) {
+			for (levelIdx in 1:length(obj@levels)) {
+
+				idxAtLevel <- obj@levels[[levelIdx]];
 
 				# execute all stages at same level in parallel
 				# no side-effects permitted
@@ -317,9 +340,15 @@ setMethod("run",
 				# replace old stages
 				obj@stages[idxAtLevel] <- stages;
 
-				# choose the optimal stage(s) at the current level to serve as the parent of the next level
+				# choose the optimal stage at the current level to serve as the parent of the next level
 				# extract the objective variable and select the optimal
-				optIdx <- which.opt(lapply(stages, function(s) s@output[[objective]]));
+				optIdxWithin <- which.opt(lapply(stages, function(s) s@output[[objective]]));
+				# convert from within-level index to global stage index
+				# add the number of stages prior to current level
+				optIdx <- optIdxWithin + cumTotalNodes[levelIdx];
+
+				# assume only one parent stage is chosen (otherwise, downstream stages will need to be duplicated)
+				stopifnot(length(optIdx) == 1);
 
 				# record optimal stage(s)
 				optStages <- c(optStages, optIdx);
@@ -334,8 +363,20 @@ setMethod("run",
 
 			}
 
-			obj@output <- .getFinalOutputs(obj)[[optIdx]];
+			obj@output <- .getFinalOutputs(obj)[[optIdxWithin]];
 			obj@optStages <- optStages;
+
+			# create edges for paths travelled during optimization
+			# assume only one optStage exists for each level
+
+			optIdxAll <- unlist(optStages);
+			obj@srcNodes <- unlist(mapply(function(x, n) rep(x, n),
+				c(0, optIdxAll[1:(length(optIdxAll)-1)]), nNodesAtLevel));
+			obj@destNodes <- 1:length(obj@stages);
+
+			# add edges to graph based on optimized pipeline
+			obj@graph <- .addEdges(obj@graph, obj@srcNodes, obj@destNodes);
+			
 		}
 
 		obj
@@ -369,12 +410,7 @@ setMethod("+",
 			# replicate new stage once for each stage in previous level
 			stages <- lapply(prevLevelIdx, function(i) e2);
 			# add edge from each stage in previous tree level to to new stage
-			g <- g + edge(
-				unlist(mapply(
-					function(src, dest) c(src, dest),
-					prevLevelIdx, newIdx, SIMPLIFY=FALSE
-				))
-			);
+			g <- .addEdges(g, prevLevelIdx, newIdx);
 		}
 
 		new("pipeline",
@@ -420,14 +456,7 @@ setMethod("+",
 			# add edge from each stage in previous tree level to to each new stage
 			# in the connectivity pair table, last index varies fastest
 			srcNodes <- rep(prevLevelIdx, each=length(calls));
-			g <- g + edge(
-				unlist(mapply(
-					function(src, dest) c(src, dest),
-					srcNodes,
-					newIdx,
-					SIMPLIFY=FALSE
-				))
-			);
+			g <- .addEdges(g, srcNodes, newIdx);
 		}
 
 		new("pipeline",
@@ -560,6 +589,8 @@ setMethod("show",
 	.optlineShow
 );
 
+
+# TODO plot as trees, in levels
 .pipelinePlot <- .optlinePlot <- function(x, y, ...) plot(x@graph);
 
 setMethod("plot",
@@ -613,13 +644,15 @@ u <- o + stage(increment) * list(b=5) + stage(multiply) * list(b=1:3);
 v <- o + stage(decrement) + stage(divide) * list(b=2:4);
 w <- o + stage(multiply) * list(x=1:3, b=3:7);
 
+pp <- optline() + stage(increment) * list(b=10:15) + stage(multiply) * list(b=1:3) + stage(decrement) * list(b=4:8);
+pp <- run(pp, list(x=10), objective="x");
 
 o <- run(o, input);
 p <- run(p, input);
 q <- run(q, input);
 r <- run(r, input);
-s <- run(s, list(x=10));
-#s <- run(s, list(x=10), plapply=mclapply);
+#s <- run(s, list(x=10));
+s <- run(s, list(x=10), plapply=mclapply);
 u <- run(u, input);
 v <- run(v, input);
 w <- run(w, input);

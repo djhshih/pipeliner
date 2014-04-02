@@ -136,6 +136,7 @@ setClass("pipeline",
 		srcNodes = "numeric",   # index of source nodes in graph
 		destNodes = "numeric",  # index of destination nodes in graph
 		graph = "igraph",       # stage dependency graph of pipeline
+		optStages = "list",     # list of index of optmized stages (in order of level)
 		output = "list"         # final output from pipline (grouped by final stages)
 	),
 	prototype = prototype(
@@ -144,18 +145,7 @@ setClass("pipeline",
 );
 
 setClass("optline",
-	slots = c(
-		stages = "list",        # list of stages (in arbitrary order)
-		levels = "list",        # list of index at each level of the tree
-		srcNodes = "numeric",   # index of source nodes in graph
-		destNodes = "numeric",  # index of destination nodes in graph
-		optStages = "list",     # list of index of optmized stages (in order of level)
-		graph = "igraph",       # stage dependency graph of pipeline
-		output = "list"         # final output from optimized pipline (grouped by final stages)
-	),
-	prototype = prototype(
-		graph = graph.empty()
-	)
+	contains = "pipeline"
 );
 
 stage <- function(f, input=list(), output=list()) {
@@ -180,8 +170,8 @@ optline <- function(stages=list()) {
 		# add all stages as a chain
 		calls <- unlist(lapply(stages, function(s) s@call));
 		g <- vertices(calls);
-		g <- g + path(1:length(g));
 		levels <- as.list(1:length(g));
+		# edges are added during optimization
 		new("optline", stages=stages, graph=g, levels=levels)
 	} else {
 		new("optline", stages=stages, graph=graph.empty())
@@ -222,8 +212,13 @@ setMethod("run",
 setMethod("run",
 	signature("pipeline", "list"),
 	valueClass = "pipeline",
-	function(obj, x, plapply=lapply, propagate=TRUE) {
+	function(obj, x, objective, which.opt=NULL, plapply=lapply, propagate=TRUE) {
 		# x stores the current set of global parameter values
+
+		if (is.null(which.opt)) {
+			which.opt <- function(x) which.max(unlist(x));
+		}
+
 
 		if (length(obj@stages) > 0) {
 
@@ -275,6 +270,35 @@ setMethod("run",
 			}
 
 			obj@output <- .getFinalOutputs(obj);
+
+			# determine the path that led to the optimal output
+			if (!missing(objective)) {
+
+				# number of nodes at each level
+				nNodesAtLevel <- unlist(lapply(obj@levels, function(idx) length(idx)));
+				# total number of ancesters at final level
+				nAncestors <- sum(nNodesAtLevel[1:(length(nNodesAtLevel)-1)]);
+
+				# from the outputs of the final level, select the optimal
+				optIdxWithin <- which.opt(lapply(obj@output, function(o) o[[objective]]));
+				# convert within-level index to global index
+				optIdx <- optIdxWithin + nAncestors;
+
+				# trace path backward from final node
+				optStages <- list();
+				p <- optIdx;
+				# traverse backward until the root
+				while (p > 0) {
+					optStages <- c(p, optStages);
+					p <- obj@srcNodes[match(p, obj@destNodes)];
+				}
+				optIdxAll <- unlist(optStages);
+				names(optStages) <- unlist(lapply(obj@stages, function(s) s@call))[optIdxAll];
+				obj@optStages <- optStages;
+
+				# colour selected stages
+				V(obj@graph)$color = ifelse(1:length(obj@stages) %in% optIdxAll, 2, 1);
+			}
 		}
 
 		obj
@@ -364,6 +388,7 @@ setMethod("run",
 			}
 
 			obj@output <- .getFinalOutputs(obj)[[optIdxWithin]];
+			names(optStages) <- unlist(lapply(obj@stages, function(s) s@call))[unlist(optStages)];
 			obj@optStages <- optStages;
 
 			# create edges for paths travelled during optimization
@@ -376,6 +401,9 @@ setMethod("run",
 
 			# add edges to graph based on optimized pipeline
 			obj@graph <- .addEdges(obj@graph, obj@srcNodes, obj@destNodes);
+
+			# colour selected stages
+			V(obj@graph)$color = ifelse(1:length(obj@stages) %in% optIdxAll, 2, 1);
 			
 		}
 
@@ -477,7 +505,7 @@ setMethod("+",
 		new("optline",
 			stages = c(e1@stages, e2),
 			levels = c(e1@levels, list(length(e1@stages))),
-			# add vertex, but add edges later (after/during optimization)
+			# add vertex, but add edges later (after optimization)
 			graph = e1@graph + vertex(e2@call)
 		)
 	}
@@ -491,7 +519,7 @@ setMethod("+",
 		if (length(e2@set) == 0) return(e1);
 
 		# add new stages as a vertex to the graph
-		# edges will be added during/after optimization
+		# edges will be added after optimization
 		calls <- unlist(lapply(e2@set, function(s) s@call));
 		g <- e1@graph;
 		startIdx <- length(V(g)) + 1;
@@ -519,7 +547,7 @@ setMethod("+",
 		stop("unimplemented");
 		# join stages
 		stages <- c(e1@stages, e2@stages);
-		# FIXME make this function work even when stages are duplicated, which will be the case
+		# FIXME make this function work even when stages are duplicated, which is the case during parameter branching
 		# no stage can be duplicated 
 		#stopifnot(!any(duplicated(lapply(stages, function(s) s@call))));
 		# join levels and update e2's indexing
@@ -568,39 +596,92 @@ setMethod("*",
 	}
 );
 
-.pipelineShow <- .optlineShow <- function(object) {
-	if (length(object@stages) > 0) {
-		cat("stages:\n");
-		cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n\n");
-		cat("output:\n");
-		print(object@output);		
-	} else {
-		cat(sprintf("%s is empty\n", deparse(substitute(object))));
-	}
-}
-
 setMethod("show",
 	"pipeline",
-	.pipelineShow
+	function(object) {
+		if (length(object@stages) > 0) {
+			cat("stages:\n");
+			cat(paste(unlist(lapply(object@stages, function(s) s@call)), collapse=", "), "\n\n");
+			cat("output:\n");
+			print(object@output);		
+		} else {
+			cat(sprintf("%s is empty\n", deparse(substitute(object))));
+		}
+	}
 );
 
 setMethod("show",
 	"optline",
-	.optlineShow
+	function(object) {
+		if (length(object@stages) > 0) {
+			cat("optimal stages:\n");
+			cat(paste(unlist(lapply(object@stages[unlist(object@optStages)], function(s) s@call)), collapse=", "), "\n\n");
+			cat("optimal output:\n");
+			print(object@output);		
+		} else {
+			cat(sprintf("%s is empty\n", deparse(substitute(object))));
+		}
+	}
 );
+
+# TODO allow for staggering the vertices within each level (dist.level is currently superfluous)
+# rotate:  counter-clockwise rotation angle
+# reflect: [x,y] where x < 0 reflects x-axis and y < 0 reflects y-axis
+layout.tree <- function(graph, rotate=0, reflect=c(1,1), dist.level=1) {
+	walk <- graph.bfs(graph, 1, father=TRUE, dist=TRUE);
+
+	lvls <- sort(unique(walk$dist));
+	levelNodes <- lapply(lvls,
+		function(lvl) {
+			which(walk$dist == lvl)
+		}
+	);
+	# number of nodes within each level
+	nLevelNodes <- unlist(lapply(levelNodes, length));
+
+	# number of siblings within same level for each node
+	nsiblings <- nLevelNodes[walk$dist+1];
+	# number of ancestors for each node
+	nancestors <- c(0, cumsum(nLevelNodes))[walk$dist+1];
+
+	# index within level
+	# assume vertices are arranged in order within each level
+	idxWithin <- unlist(lapply(nLevelNodes, function(n) 1:n));
+
+	# place nodes in a top-to-bottom tree
+
+	# y-coordinate is proportional to tree level
+	y <- -walk$dist * dist.level;
+
+	# x-coordinate is proportional to index within level
+	x <- idxWithin/nsiblings;
+	# center x within each level
+	x <- x - ifelse(nsiblings %% 2 == 0,
+		(x[nancestors + nsiblings/2] + x[nancestors + nsiblings/2 + 1])/2, x[nancestors + ceiling(nsiblings/2)]);
+
+	# apply rotation, then reflection
+	A <- matrix(c(x, y), ncol=2);
+	R <- matrix(c(cos(rotate), sin(rotate), -sin(rotate), cos(rotate)), nrow=2);
+	R[abs(R) < 1e-16] <- 0;	
+	B <- t(R %*% t(A));
+	matrix(c(B[,1] * reflect[1], B[,2] * reflect[2]), ncol=2)
+}
+
+layout.htree <- function(graph, rotate=pi/2, reflect=c(1, -1), ...) {
+	layout.tree(graph, rotate=rotate, reflect=reflect, ...)
+}
 
 
 # TODO plot as trees, in levels
-.pipelinePlot <- .optlinePlot <- function(x, y, ...) plot(x@graph);
 
 setMethod("plot",
 	"pipeline",
-	.pipelinePlot
-);
-
-setMethod("plot",
-	"optline",
-	.optlinePlot
+	function(x, y, layout=NULL, ...) {
+		if (is.null(layout)) {
+			layout <- layout.htree(x@graph, ...);
+		}
+		plot(x@graph, layout=layout, ...)
+	}
 );
 
 
@@ -644,8 +725,12 @@ u <- o + stage(increment) * list(b=5) + stage(multiply) * list(b=1:3);
 v <- o + stage(decrement) + stage(divide) * list(b=2:4);
 w <- o + stage(multiply) * list(x=1:3, b=3:7);
 
-pp <- optline() + stage(increment) * list(b=10:15) + stage(multiply) * list(b=1:3) + stage(decrement) * list(b=4:8);
+pp <- pipeline() + stage(increment) * list(b=10:15) + stage(multiply) * list(b=1:3) + stage(decrement) * list(b=4:8);
 pp <- run(pp, list(x=10), objective="x");
+
+po <- optline() + stage(increment) * list(b=10:15) + stage(multiply) * list(b=1:3) + stage(decrement) * list(b=4:8);
+po <- run(po, list(x=10), objective="x");
+
 
 o <- run(o, input);
 p <- run(p, input);

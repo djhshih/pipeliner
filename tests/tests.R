@@ -1,7 +1,7 @@
 ## Tests for the piper package
 
 library(parallel);
-library(piper);
+library(pipeliner);
 
 input <- list(x=10, b=2, decrement=list(b=5));
 o <- pipeline();

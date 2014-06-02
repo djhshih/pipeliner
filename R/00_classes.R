@@ -1,7 +1,5 @@
 ## Declaration of classes
 
-require(igraph);
-
 # TODO implement dependency graph as DAG and replace BFS with appropriate search algorithm
 # TODO allow saving to file for resuming
 
